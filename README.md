@@ -1,4 +1,13 @@
 # About
+> This repository continues the work of issue #1 (Pico lifecycle: provisioning,
+> robustness, updates and transport security), released as v2.0.0. The original
+> design by Rajkumar Gara remains at
+> [BioNanomics/remote-serial-pico](https://github.com/BioNanomics/remote-serial-pico);
+> this repository keeps that full history, and everything from commit `c727659`
+> onward was built here. Issue and PR numbers in commit messages and docs
+> before the move (#19, #21–#48) refer to the original repository; issue #19
+> is now #1 here, and #31 is #2.
+
 Ever need a serial port far away from your Raspberry Pi? Wish you could use WiFi to talk to a serial device without having to run a wire? This project is for you.
 
 ## How it works
@@ -449,7 +458,7 @@ things on purpose to make sure `doctor` notices and `install` repairs them, and
 turns the firewall on and off. `KEEP=1` leaves the container running for a look
 around; `FIRMWARE_FROM=<dir>` uses local `.uf2` files instead of downloading.
 Problems already tracked in
-[#19](https://github.com/BioNanomics/remote-serial-pico/issues/19) are reported
+[#1](https://github.com/BioNanomics/remote-serial-pico-v2/issues/1) are reported
 as `KNOWN` rather than failing the run.
 
 It cannot exercise USB, udev events, BOOTSEL flashing, WiFi or a real board;

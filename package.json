@@ -13,7 +13,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/BioNanomics/remote-serial-pico.git"
+    "url": "git+https://github.com/BioNanomics/remote-serial-pico-v2.git"
   },
   "keywords": [
     "raspberry-pi",
@@ -35,7 +35,7 @@
     "winston-syslog": "^2.7.0"
   },
   "bugs": {
-    "url": "https://github.com/BioNanomics/remote-serial-pico/issues"
+    "url": "https://github.com/BioNanomics/remote-serial-pico-v2/issues"
   },
-  "homepage": "https://github.com/BioNanomics/remote-serial-pico#readme"
+  "homepage": "https://github.com/BioNanomics/remote-serial-pico-v2#readme"
 }
