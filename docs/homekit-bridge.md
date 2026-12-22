@@ -1,5 +1,8 @@
 # Home app bridge for the blinds
 
+For the lights (LMDI-100), see [lights-bridge.md](lights-bridge.md): a second
+bridge, set up the same way, that can run next to this one.
+
 The Pi can show the MechoNet blinds in the Apple Home app, with no Node-RED in
 between. One small program, `src/pi/blinds_bridge.py`, presents itself to the
 Home app as a bridge named **Blinds** with one window covering per blind. A move

@@ -208,6 +208,7 @@ service after editing it: `sudo systemctl restart ptyserver.service`.
 | `PicoSecurity` | What a board does when none of its WiFi networks works: `high` (default) keeps trying, `secure` offers a passcode-protected setup network, `open` an open one. `PicoSecurity.<serial>` overrides it for one board. See [docs/setup-portal.md](./docs/setup-portal.md) |
 | `PicoSetupPasscode` | Optional. The starting passcode of a `secure` board's setup network (8 to 63 characters, default `pico-setup`); the setup page makes the first person who uses it choose a new one |
 | `BlindsBoard`, `Blind.<name>` | Optional. The board the MechoNet blinds hang off, and one line per blind (`Blind.Drew: 20`). With them set, `install` runs a bridge that shows the blinds in the Apple Home app. See [docs/homekit-bridge.md](./docs/homekit-bridge.md); for the people using them on their iPhones, [docs/home-app-setup.md](./docs/home-app-setup.md) |
+| `LightsBoard`, `Light.<name>` | Optional. The board the Wattstopper LMDI-100 hangs off, and one line per light (`Light.Kitchen: 1`, the DLM load id). With them set, `install` runs a second bridge that shows the lights in the Apple Home app, dimmable, with the levels the LMDI-100 reports. See [docs/lights-bridge.md](./docs/lights-bridge.md) |
 
 ### Install options
 

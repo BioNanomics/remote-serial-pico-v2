@@ -105,3 +105,18 @@ PicoSecurity: high
 # BlindsBridgePort: 51826
 # BlindsTravelSeconds: 20
 # BlindsRefreshMinutes: 0
+
+# --- Home app bridge for the lights (docs/lights-bridge.md) ---------------------
+# Off until LightsBoard is set. Then `install` runs a second HomeKit bridge that
+# shows each light below in the Apple Home app as a dimmable light, sends it
+# LMDI-100 LOAD commands through that board's port, and shows the level the
+# LMDI-100 reports. One line per light: the name the Home app shows, and the
+# load's DLM id (1-64). The ids below are the ones Raj's Node-RED flow used.
+# LightsBoard: Lights_pico
+# Light.Kitchen: 1
+# Light.Kitchen Island: 2
+# Light.Living: 3
+# Optional: the bridge's HomeKit port (the blinds bridge uses 51826), and
+# seconds between asking the LMDI-100 for every level (0: only on connect).
+# LightsBridgePort: 51827
+# LightsPollSeconds: 300
