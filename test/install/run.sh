@@ -409,6 +409,7 @@ def fake_cp(cmd, **kw):
     seen['config'] = json.load(open(cmd[-2]))
     return 0
 D.subprocess.check_call = fake_cp
+D.files_not_on_board = lambda port, sources: []   # there is no board to ask
 D.reset_pico = lambda port: True
 D.get_wifi_credentials = lambda run=None, *a, **k: ('PicoNet', password, 'hostapd')
 code = D.main(['--config', f'{root}/config.yaml', '/dev/ttyACM0', '2e8a', '0005', 'e661abcd00000000'])

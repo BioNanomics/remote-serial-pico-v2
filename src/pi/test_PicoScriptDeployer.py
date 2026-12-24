@@ -1,8 +1,13 @@
 """Run with:  python3 -m unittest discover -s src/pi -p 'test_*.py'"""
+import contextlib
+import io
 import json
 import os
+import select
 import sys
 import tempfile
+import threading
+import tty
 import unittest
 from unittest import mock
 
@@ -179,7 +184,9 @@ class TestConfigAndTransfer(unittest.TestCase):
         self.log = os.path.join(self.tmp.name, 'deployer.log')
         self.cfg = os.path.join(self.tmp.name, 'config.json')
         self.patches = [mock.patch.object(D, 'LOG_PATH', self.log),
-                        mock.patch.object(D, 'get_ip_address', lambda: '10.3.18.86')]
+                        mock.patch.object(D, 'get_ip_address', lambda: '10.3.18.86'),
+                        # rshell is faked here, so there is no board to ask; see TestCopyIsChecked
+                        mock.patch.object(D, 'files_not_on_board', lambda port, sources: [])]
         for p in self.patches:
             p.start()
 
@@ -432,6 +439,155 @@ class TestConfigAndTransfer(unittest.TestCase):
         with mock.patch.object(D.subprocess, 'check_call', return_value=0):
             self.assertTrue(D.transfer_script_to_pico('/dev/ttyACM0', self.cfg))
         self.assertIn('deployed :)', self._log())
+
+
+class FakeBoard:
+    """MicroPython's raw REPL on a pty, over a directory standing in for the
+    board's flash. It really runs the script it is sent."""
+
+    def __init__(self, flash):
+        self.flash = flash
+        self.master, slave = os.openpty()
+        tty.setraw(slave)
+        self.slave = slave
+        self.port = os.ttyname(slave)
+        self.mute = False
+        self.back_at_repl = False
+        self.stop_r, self.stop_w = os.pipe()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        raw, script = False, b''
+        while True:
+            ready = select.select([self.master, self.stop_r], [], [])[0]
+            if self.stop_r in ready:
+                return
+            for c in os.read(self.master, 4096):
+                c = bytes([c])
+                if self.mute:
+                    continue
+                if c == b'\x01':
+                    raw, script = True, b''
+                    os.write(self.master, b'raw REPL; CTRL-B to exit\r\n>')
+                elif c == b'\x02':
+                    raw = False
+                    self.back_at_repl = True
+                elif raw and c == b'\x04':
+                    os.write(self.master, b'OK' + self._run(script.decode()) + b'\x04>')
+                    script = b''
+                elif raw:
+                    script += c
+
+    def _run(self, script):
+        out, err = io.StringIO(), b''
+        board_open = lambda name, mode='r': open(os.path.join(self.flash, name), mode)
+        try:
+            with contextlib.redirect_stdout(out):
+                exec(script, {'open': board_open})
+        except Exception as e:
+            err = repr(e).encode()
+        return out.getvalue().replace('\n', '\r\n').encode() + b'\x04' + err
+
+    def close(self):
+        os.write(self.stop_w, b'x')
+        self.thread.join(5)
+        for fd in (self.master, self.slave, self.stop_r, self.stop_w):
+            os.close(fd)
+
+
+class TestCopyIsChecked(unittest.TestCase):
+    """rshell can exit 0 without having copied everything (2026-12-23: a board
+    without wifi_store.py and portal.py, recorded as deployed)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.flash = os.path.join(self.tmp.name, 'flash')
+        os.mkdir(self.flash)
+        self.cfg = os.path.join(self.tmp.name, 'config.json')
+        with open(self.cfg, 'w') as fh:
+            json.dump({'WIFI_PASSWORD': 'hunter2-hunter2', 'KEY': 'ab' * 32}, fh)
+        self.log = os.path.join(self.tmp.name, 'deployer.log')
+        self.board = FakeBoard(self.flash)
+        self.addCleanup(self.board.close)
+        self.copies = 0
+        p = mock.patch.object(D, 'LOG_PATH', self.log)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _transfer(self, *spoil):
+        """Run the transfer; spoil[i] damages the flash after copy i+1."""
+        def rshell_cp(cmd, **kw):
+            for path in cmd[4:-1]:
+                with open(path, 'rb') as src, open(os.path.join(self.flash, os.path.basename(path)), 'wb') as dst:
+                    dst.write(src.read())
+            if self.copies < len(spoil):
+                spoil[self.copies]()
+            self.copies += 1
+            return 0
+        with mock.patch.object(D.subprocess, 'check_call', rshell_cp):
+            return D.transfer_script_to_pico(self.board.port, self.cfg)
+
+    def _lose(self, *names):
+        return lambda: [os.remove(os.path.join(self.flash, n)) for n in names]
+
+    def _logged(self):
+        with open(self.log) as fh:
+            return fh.read()
+
+    def test_a_complete_copy_is_confirmed_by_the_board(self):
+        self.assertTrue(self._transfer())
+        self.assertEqual(self.copies, 1)
+        self.assertIn('deployed :)', self._logged())
+
+    def test_the_board_is_left_at_the_normal_repl_for_the_reset(self):
+        self._transfer()
+        for _ in range(100):
+            if self.board.back_at_repl:
+                break
+            D.time.sleep(0.02)
+        self.assertTrue(self.board.back_at_repl)
+
+    def test_missing_files_are_named_and_copied_again(self):
+        self.assertTrue(self._transfer(self._lose('wifi_store.py', 'portal.py')))
+        self.assertEqual(self.copies, 2)
+        self.assertIn('missing or different: wifi_store.py, portal.py', self._logged())
+
+    def test_still_missing_after_the_retry_is_not_deployed(self):
+        lose = self._lose('portal.py')
+        self.assertFalse(self._transfer(lose, lose))
+        self.assertEqual(self.copies, 2)
+        self.assertIn('NOT deployed', self._logged())
+        self.assertNotIn('deployed :)', self._logged())
+
+    def test_a_cut_off_file_is_noticed(self):
+        def cut():
+            os.truncate(os.path.join(self.flash, 'main.py'), 1000)
+        self.assertFalse(self._transfer(cut, cut))
+        self.assertIn('missing or different: main.py', self._logged())
+
+    def test_an_old_config_left_on_the_board_is_noticed_and_no_secret_is_logged(self):
+        def old():
+            with open(os.path.join(self.flash, 'config.json'), 'w') as fh:
+                fh.write('{}')
+        self.assertFalse(self._transfer(old, old))
+        self.assertIn('missing or different: config.json', self._logged())
+        self.assertNotIn('hunter2', self._logged())
+        self.assertNotIn('ab' * 32, self._logged())
+
+    def test_a_board_that_does_not_answer_is_not_deployed(self):
+        self.board.mute = True
+        real = D._read_until
+        with mock.patch.object(D, '_read_until', lambda fd, marker, timeout: real(fd, marker, 0.2)):
+            self.assertFalse(self._transfer())
+        self.assertIn('Could not check the files', self._logged())
+        self.assertIn('NOT deployed', self._logged())
+
+    def test_an_error_on_the_board_is_not_taken_for_an_answer(self):
+        with mock.patch.object(D, 'BOARD_HASH_SCRIPT', 'raise ValueError(%r)'):
+            self.assertFalse(self._transfer())
+        self.assertIn('could not check its files', self._logged())
 
 
 class TestDeployStateLocation(unittest.TestCase):
