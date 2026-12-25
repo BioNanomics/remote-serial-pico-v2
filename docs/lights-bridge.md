@@ -96,10 +96,48 @@ in CR LF.
 | "the LMDI-100 cannot read its level" in the journal | The LMDI-100 answered 255 for that load: a DLM wiring or load-id problem, not the bridge |
 | Need to pair again | Remove **Lights** from the Home app, then `sudo systemctl stop lights-bridge.service`, delete `lights-bridge.state` in the data directory, start it again and pair with the new setup code |
 
+## Try it without an LMDI-100
+
+`test/bench/fake_lmdi.py` answers the way the manual says an LMDI-100 does. With
+`--pty` it needs no hardware: it makes a virtual serial port, and the bridge
+opens that as the board's port. Everything runs on one computer (macOS or
+Linux) on the same WiFi as the iPhone. It tests the Home app and the bridge,
+not PtyServer, the Pico, the wiring or the DLM network.
+
+```bash
+mkdir -p /tmp/lights-sim
+python3 -m venv /tmp/lights-sim/venv
+/tmp/lights-sim/venv/bin/pip install HAP-python==6.0.1
+cat > /tmp/lights-sim/config.yaml <<'EOF'
+symlinkDir: /tmp/lights-sim/ports
+LightsBoard: Lights_sim
+LightsBridgeState: /tmp/lights-sim/lights-bridge.state
+Light.Kitchen: 1
+Light.Kitchen Island: 2
+Light.Living: 3
+EOF
+```
+
+Then, from the repo, in two terminals:
+
+```bash
+python3 test/bench/fake_lmdi.py --pty /tmp/lights-sim/ports/Lights_sim
+```
+
+```bash
+/tmp/lights-sim/venv/bin/python src/pi/lights_bridge.py --config /tmp/lights-sim/config.yaml
+```
+
+Pair with the setup code the bridge prints. The first terminal shows every
+command that arrives. Type `switch 1 70` there to play someone using a wall
+switch, or `online` for an LMDI-100 that restarted. Remove **Lights** from the
+Home app when done. If macOS asks whether Python may accept incoming
+connections, allow it, or the iPhone cannot reach the bridge.
+
 ## Not yet tested on hardware
 
-The bridge is tested against a pty standing in for the LMDI-100, with the
-replies the manual documents. Still to check on the bench with the real
+The bridge is tested against a simulated LMDI-100 (above), with the replies the
+manual documents. Still to check on the bench with the real
 LMDI-100: the reply format (the manual shows both `R:GETLOAD` and `R: GETLOAD`),
 that `STATUS LOAD` produces `S:LOAD` lines for wall-switch changes, and the load
 ids of the office room.
