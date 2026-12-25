@@ -51,6 +51,7 @@ function ctxIn(dir, extra = {}) {
         unitPath: path.join(dir, 'etc', 'ptyserver.service'),
         firewallUnitPath: path.join(dir, 'etc', 'remote-serial-pico-firewall.service'),
         bridgeUnitPath: path.join(dir, 'etc', 'blinds-bridge.service'),
+        lightsBridgeUnitPath: path.join(dir, 'etc', 'lights-bridge.service'),
         rulesDir: path.join(dir, 'rules.d'),
         ...(extra.system || {})
     };
@@ -693,6 +694,67 @@ test('taking BlindsBoard out of config.yaml stops and removes the bridge', () =>
     assert.ok(!fs.existsSync(ctx.cfg.bridgeUnitPath));
 });
 
+// --- Home app bridge for the lights -------------------------------------------
+
+function withLights(ctx, extra = '') {
+    fs.appendFileSync(ctx.cfg.configPath, `LightsBoard: Lights_pico\nLight.Kitchen: 1\nLight.Kitchen Island: 2\nLight.Living: 3\n${extra}`);
+}
+
+test('the lights bridge is off until config.yaml names a LightsBoard, whatever the blinds do', () => {
+    const d = tmp(); const ctx = ctxIn(d); installedTree(ctx); I.stepConfig(ctx); withBlinds(ctx);
+    const res = I.stepLightsBridge(ctx);
+    assert.strictEqual(res.result, 'ok');
+    assert.match(res.detail, /LightsBoard/);
+    assert.ok(!ctx.run.calls.some(c => /lights-bridge/.test(c)), ctx.run.calls.join('\n'));
+    assert.ok(!fs.existsSync(ctx.cfg.lightsBridgeUnitPath));
+});
+
+test('with lights listed, install writes their own hardened unit and starts it once', () => {
+    const d = tmp(); let ctx = ctxIn(d); installedTree(ctx); I.stepConfig(ctx); withLights(ctx);
+    const res = I.stepLightsBridge(ctx);
+    assert.strictEqual(res.result, 'changed', res.detail);
+    assert.match(res.detail, /3 light\(s\) on Lights_pico/);
+    assert.match(res.detail, /journalctl -u lights-bridge\.service/);
+    assert.ok(ctx.run.calls.includes(`${ctx.cfg.venvDir}/bin/pip install -q ${I.BRIDGE_PIP}`));
+    assert.ok(ctx.run.calls.includes('systemctl enable lights-bridge.service'));
+    assert.ok(ctx.run.calls.includes('systemctl restart lights-bridge.service'));
+    assert.ok(!ctx.run.calls.some(c => /blinds-bridge/.test(c)), 'the blinds bridge is not touched');
+    const unit = fs.readFileSync(ctx.cfg.lightsBridgeUnitPath, 'utf8');
+    assert.match(unit, new RegExp(`^ExecStart=${ctx.cfg.venvDir}/bin/python ${ctx.cfg.appDir}/src/pi/lights_bridge.py --config ${ctx.cfg.configPath}$`, 'm'));
+    assert.match(unit, /^Description=remote-serial-pico: Home app bridge for the lights$/m);
+    assert.match(unit, /^SyslogIdentifier=lights-bridge$/m);
+    assert.match(unit, /^User=rspico$/m);
+    assert.match(unit, /^UMask=0077$/m);
+    assert.match(unit, /^ProtectSystem=strict$/m);
+    assert.ok(!fs.existsSync(ctx.cfg.bridgeUnitPath));
+
+    ctx = ctxIn(d, { run: fakeRun({ ...HEALTHY, ...HAP_OK }) });
+    assert.strictEqual(I.stepLightsBridge(ctx).result, 'ok');
+    assert.ok(!ctx.run.calls.some(c => /pip|systemctl (enable|restart|start|daemon-reload)/.test(c)), ctx.run.calls.join('\n'));
+});
+
+test('the blinds unit is unchanged by making the bridge step serve the lights too', () => {
+    const d = tmp(); const ctx = ctxIn(d);
+    const unit = I.renderBridgeUnit(ctx.cfg, 'rspico');
+    assert.strictEqual(unit, I.renderBridgeUnit(ctx.cfg, 'rspico', I.BRIDGES.blinds));
+    assert.match(unit, /^Description=remote-serial-pico: Home app bridge for the blinds$/m);
+    assert.match(unit, /\/src\/pi\/blinds_bridge\.py --config /);
+    assert.match(unit, /^SyslogIdentifier=blinds-bridge$/m);
+});
+
+test('taking LightsBoard out of config.yaml removes the lights bridge and leaves the blinds one', () => {
+    const d = tmp(); let ctx = ctxIn(d); installedTree(ctx); I.stepConfig(ctx); withBlinds(ctx); withLights(ctx);
+    I.stepBlindsBridge(ctx); I.stepLightsBridge(ctx);
+    fs.writeFileSync(ctx.cfg.configPath, fs.readFileSync(ctx.cfg.configPath, 'utf8').replace(/^LightsBoard:.*$/m, ''));
+    ctx = ctxIn(d, { run: fakeRun({ ...HEALTHY, ...HAP_OK }) });
+    const res = I.stepLightsBridge(ctx);
+    assert.strictEqual(res.result, 'changed');
+    assert.ok(ctx.run.calls.includes('systemctl disable --now lights-bridge.service'));
+    assert.ok(!fs.existsSync(ctx.cfg.lightsBridgeUnitPath));
+    assert.ok(fs.existsSync(ctx.cfg.bridgeUnitPath));
+    assert.strictEqual(I.stepBlindsBridge(ctx).result, 'ok');
+});
+
 // --- firmware cache ----------------------------------------------------------
 
 function manifestApp(d, images) {
@@ -825,6 +887,21 @@ test('a full install with blinds listed sets the bridge up, and a second one cha
     assert.ok(second.lines.some(l => l.includes('Done. 0 change(s)')), second.lines.join('\n'));
 });
 
+test('a full install with blinds and lights sets up both bridges, and a second one changes nothing', () => {
+    const d = tmp();
+    const base = { ...HEALTHY, 'dpkg-query': { stdout: 'install ok installed' }, 'id -nG pi': { stdout: 'pi rspico' }, 'id -gn rspico': { stdout: 'rspico' } };
+    const { ctx } = fullInstall(d);
+    withBlinds(ctx); withLights(ctx);
+    const first = fullInstall(d, { run: fakeRun(base) });
+    assert.strictEqual(first.code, 0, first.lines.join('\n'));
+    for (const name of ['blinds bridge', 'lights bridge']) {
+        assert.ok(first.lines.some(l => l.startsWith('CHANGED') && l.includes(name)), first.lines.join('\n'));
+    }
+    const second = fullInstall(d, { run: fakeRun({ ...base, ...HAP_OK }) });
+    assert.strictEqual(second.code, 0, second.lines.join('\n'));
+    assert.ok(second.lines.some(l => l.includes('Done. 0 change(s)')), second.lines.join('\n'));
+});
+
 test('a second install never rewrites config.yaml, the serial map or the key store', () => {
     const d = tmp();
     const { ctx } = fullInstall(d);
@@ -898,6 +975,34 @@ test('doctor checks the blinds bridge only where blinds are configured, and guar
     ({ checks } = doctorOn(d, HAP_OK));
     assert.ok(checks.find(c => c.name === 'blinds bridge pairing').ok);
     assert.ok(checks.find(c => c.name === 'blinds bridge library').ok);
+});
+
+test('doctor checks the lights bridge only where lights are configured, and guards its pairing key', () => {
+    const d = tmp();
+    let { checks } = doctorOn(d, HAP_OK);
+    assert.ok(!checks.some(c => c.name.startsWith('lights bridge')), 'no lights: nothing to check');
+
+    const { ctx } = doctorOn(d);
+    withLights(ctx);
+    const lightsDown = { 'is-active': (cmd, args) => ({ stdout: args.includes('lights-bridge.service') ? 'inactive' : 'active' }) };
+    ({ checks } = doctorOn(d, { ...lightsDown, ...HAP_OK }));
+    const running = checks.find(c => c.name === 'lights bridge running');
+    assert.ok(running && !running.ok && /inactive/.test(running.detail), JSON.stringify(running));
+    assert.match(running.hint, /lights-bridge\.service/);
+    assert.ok(!checks.some(c => c.name.startsWith('blinds bridge')), 'no blinds: nothing to check for them');
+    ({ checks } = doctorOn(d, HAP_OK));
+    assert.ok(checks.find(c => c.name === 'lights bridge running').ok, 'installed and active');
+    assert.ok(checks.find(c => c.name === 'lights bridge library').ok);
+
+    const conf = I.parseFlatYaml(fs.readFileSync(ctx.cfg.configPath, 'utf8'));
+    const pairing = path.join(path.dirname(conf.StateFile), 'lights-bridge.state');
+    fs.writeFileSync(pairing, '{}', { mode: 0o644 }); fs.chmodSync(pairing, 0o644);
+    ({ checks } = doctorOn(d, HAP_OK));
+    const p = checks.find(c => c.name === 'lights bridge pairing');
+    assert.ok(p && !p.ok && /private key/.test(p.detail), JSON.stringify(p));
+    fs.chmodSync(pairing, 0o600);
+    ({ checks } = doctorOn(d, HAP_OK));
+    assert.ok(checks.find(c => c.name === 'lights bridge pairing').ok);
 });
 
 test('doctor fails loudly with hints on an empty machine', () => {
