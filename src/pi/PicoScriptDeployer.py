@@ -37,6 +37,7 @@ import hashlib
 import json
 import os
 import secrets
+import select
 import shutil
 import socket
 import ssl
@@ -488,24 +489,112 @@ def tls_fingerprint(board_cert):
     return hashlib.sha256(base64.b64decode(board_cert)).hexdigest()[:16]
 
 
+# Runs on the board: print the SHA-256 of each file asked for, or "missing".
+# Read in pieces, since main.py alone is larger than a Pico can spare in RAM.
+BOARD_HASH_SCRIPT = """
+import hashlib, binascii
+def h(n):
+    try:
+        d = hashlib.sha256()
+        with open(n, 'rb') as f:
+            while True:
+                b = f.read(512)
+                if not b: break
+                d.update(b)
+        return binascii.hexlify(d.digest()).decode()
+    except OSError:
+        return 'missing'
+for n in %r:
+    print(n, h(n))
+"""
+
+
+def _read_until(fd, marker, timeout):
+    """Everything the board sends up to and including `marker`."""
+    end = time.monotonic() + timeout
+    got = b''
+    while marker not in got:
+        left = end - time.monotonic()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            raise OSError(f'the board did not answer within {timeout} s')
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            raise OSError('the board went away')
+        got += chunk
+    return got
+
+
+def board_file_hashes(port, names, timeout=20):
+    """{name: SHA-256} of files as they are on the board, asked for over
+    MicroPython's raw REPL (Ctrl-A; Ctrl-D runs what was sent). Raises OSError
+    if the board does not answer properly."""
+    fd = os.open(port, os.O_RDWR | os.O_NOCTTY)
+    try:
+        tty.setraw(fd)
+        os.write(fd, b'\r\x03\x03')
+        time.sleep(0.2)
+        termios.tcflush(fd, termios.TCIFLUSH)
+        os.write(fd, b'\x01')
+        _read_until(fd, b'raw REPL; CTRL-B to exit\r\n>', 5)
+        script = (BOARD_HASH_SCRIPT % (list(names),)).encode()
+        while script:
+            script = script[os.write(fd, script[:256]):]
+        os.write(fd, b'\x04')
+        # The answer is: OK <output> Ctrl-D <traceback, if any> Ctrl-D >
+        answer = _read_until(fd, b'\x04>', timeout)
+        os.write(fd, b'\x02')   # back to the normal REPL, for reset_pico()
+    finally:
+        os.close(fd)
+    output, _, error = answer.partition(b'OK')[2].partition(b'\x04')
+    if error.strip(b'\x04>\r\n '):
+        raise OSError('the board could not check its files: ' + error.decode('utf-8', 'replace').strip('\x04>\r\n '))
+    return dict(line.split(' ', 1) for line in output.decode('utf-8', 'replace').splitlines() if ' ' in line)
+
+
+def files_not_on_board(port, sources):
+    """Names of the files in `sources` that are missing from the board or
+    differ from what was sent."""
+    want = {}
+    for path in sources:
+        with open(path, 'rb') as fh:
+            want[os.path.basename(path)] = hashlib.sha256(fh.read()).hexdigest()
+    have = board_file_hashes(port, want)
+    return [name for name, digest in want.items() if have.get(name) != digest]
+
+
+COPY_ATTEMPTS = 2
+
+
 def transfer_script_to_pico(port, config_path, extra=()):
     """Copy the firmware (every file in firmware.json) and config.json onto the
-    Pico. True only if rshell succeeded.
+    Pico. True only if every file is on the board, byte for byte.
 
     main.py imports the others, so leaving one out is not a partial deploy --
-    it is a Pico that fails to boot at all.
+    it is a Pico that fails to boot at all. rshell's exit status does not say:
+    on 2026-12-23 it reported success for a board that never got wifi_store.py
+    and portal.py. That was recorded as deployed, so replugging the board was
+    skipped as "already has these files". Hence the board is asked.
     """
     sources = [os.path.join(PICO_SRC_DIR, name) for name in firmware_files() + usb_only_files()]
     sources += list(extra) + [config_path]
-    try:
-        subprocess.check_call([RSHELL, '-p', port, 'cp'] + sources + ['/pyboard/'],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except (OSError, subprocess.CalledProcessError) as err:
-        log_message(f'Error during transfer to {port}: {err}')
-        log_message('Pico scripts NOT deployed')
-        return False
-    log_message('Pico scripts deployed :)')
-    return True
+    for attempt in range(1, COPY_ATTEMPTS + 1):
+        try:
+            subprocess.check_call([RSHELL, '-p', port, 'cp'] + sources + ['/pyboard/'],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.CalledProcessError) as err:
+            log_message(f'Error during transfer to {port}: {err}')
+            break
+        try:
+            bad = files_not_on_board(port, sources)
+        except (OSError, termios.error) as err:
+            log_message(f'Could not check the files on {port}: {err}')
+            break
+        if not bad:
+            log_message(f'Pico scripts deployed :) ({len(sources)} files checked on the board)')
+            return True
+        log_message(f'Copy {attempt} of {COPY_ATTEMPTS} to {port} is incomplete; missing or different: {", ".join(bad)}')
+    log_message('Pico scripts NOT deployed')
+    return False
 
 
 # --- Do not redeploy an unchanged bundle -------------------------------------
