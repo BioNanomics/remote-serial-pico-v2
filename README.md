@@ -340,11 +340,21 @@ tail -f /opt/remote-serial-pico/log/deployer.log
 
 Then unplug the Pico, power it from any USB supply within WiFi range, and wire it
 to your serial device: **GP4 = TX, GP5 = RX, plus a common ground**, 19200 8N1.
+The Pico's TX goes to the other side's RX, and its RX to the other side's TX.
 
 The Pico's pins are 3.3 V. An RS-232 device, such as the LMDI-100 or the MNI
 card, needs an **RS-232 to TTL converter** between it and the Pico, powered from
-the Pico's 3.3 V pin. Wiring RS-232 straight to the Pico can damage it. See the
-[wiring diagram](#visual-overview).
+the Pico's 3.3 V pin. Wiring RS-232 straight to the Pico can damage it.
+
+| Pico W | RS-232 to TTL converter |
+| --- | --- |
+| GP4 (TX) | RXD |
+| GP5 (RX) | TXD |
+| GND | GND |
+| 3.3 V | VCC |
+
+This wiring works with the real LMDI-100 (tested 2026-12-29). The
+[older diagram](#visual-overview) below shows the two data wires swapped.
 
 ### Doing it manually
 
@@ -514,7 +524,13 @@ provisioning, authentication, over-the-air updates and encryption
     * Reconnects automatically if the Pi closes the connection.
 
 ## Visual Overview
-* Checkout the serial diagram: ![block diagram](img/2.jpg)  
+* Checkout the serial diagram.
+
+  > **Warning:** between the converter and the Pico, this diagram shows the two data wires
+  > swapped (TX to TX, RX to RX). Connect GP4 (TX) to RXD and GP5 (RX) to TXD, as in
+  > [the wiring table](#part-2--load-the-software-onto-the-pico).
+
+  ![block diagram](img/2.jpg)
 * Checkout the network diagram: [SRC](https://docs.google.com/drawings/d/1oIbP6EGNI4thhi0qzVgtGZw0lyD-F9gRc0-1tAc7O_Q/edit)
     ![drawing alt text](https://docs.google.com/drawings/d/1oIbP6EGNI4thhi0qzVgtGZw0lyD-F9gRc0-1tAc7O_Q/export/png)
 
