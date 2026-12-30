@@ -1,14 +1,57 @@
-# About
-> This repository continues the work of issue #1 (Pico lifecycle: provisioning,
-> robustness, updates and transport security), released as v2.0.0. The original
-> design by Rajkumar Gara remains at
-> [BioNanomics/remote-serial-pico](https://github.com/BioNanomics/remote-serial-pico);
-> this repository keeps that full history, and everything from commit `c727659`
-> onward was built here. Issue and PR numbers in commit messages and docs
-> before the move (#19, #21–#48) refer to the original repository; issue #19
-> is now #1 here, and #31 is #2.
+# remote-serial-pico v2
 
-Ever need a serial port far away from your Raspberry Pi? Wish you could use WiFi to talk to a serial device without having to run a wire? This project is for you.
+Use a serial device that is far from your Raspberry Pi, over WiFi, as if it were
+plugged into the Pi. A small Pico W board sits next to the device, and the
+device shows up on the Pi as an ordinary serial port.
+
+This repository is only the connection. It does not know what the device is.
+To control something from the Apple Home app, add one of the bridges below.
+
+## The repositories
+
+| Repository | What it does | You need it if |
+| --- | --- | --- |
+| **remote-serial-pico-v2** (this one) | Carries serial data between the Pi and the Picos over WiFi | Always. Set this up first |
+| [lights-bridge](https://github.com/BioNanomics/lights-bridge) | Shows Wattstopper DLM lights (LMDI-100) in the Apple Home app | You want to control the lights |
+| [blinds-bridge](https://github.com/BioNanomics/blinds-bridge) | Shows MechoNet blinds in the Apple Home app | You want to control the blinds |
+
+```mermaid
+flowchart LR
+  phone["iPhone<br/>Home app"]
+  subgraph pi["Raspberry Pi"]
+    lb["lights-bridge"]
+    bb["blinds-bridge"]
+    v2["remote-serial-pico-v2<br/>one serial port per Pico"]
+  end
+  phone --> lb
+  phone --> bb
+  lb -- "ports/Lights_pico" --> v2
+  bb -- "ports/Blinds_pico" --> v2
+  v2 -- WiFi --> p1["Pico W"] --> l["LMDI-100<br/>lights"]
+  v2 -- WiFi --> p2["Pico W"] --> b["MNI card<br/>blinds"]
+```
+
+The bridges run on the same Pi as this project. Each one opens its Pico's
+serial port, and that port is the only thing they share with this repository.
+You can use one, both or neither, or write your own program for another device.
+
+## Start here
+
+1. [Set up the Raspberry Pi](#part-1--set-up-the-raspberry-pi).
+2. [Load the software onto a Pico and wire it to the device](#part-2--load-the-software-onto-the-pico).
+3. [Name its serial port](#naming-your-serial-ports), for example `Lights_pico` or `Blinds_pico`.
+4. [Connect a program to the port](#part-3--use-the-port): `lights-bridge`, `blinds-bridge` or your own.
+
+<details>
+<summary>Words used here</summary>
+
+- **Raspberry Pi (the Pi):** the small computer that runs the server and the bridges.
+- **Pico W:** a small WiFi board. One is wired to each serial device.
+- **Serial port, UART, RS-232:** the wired connection the device talks over.
+- **pty:** a serial port made by software. This project makes one for each Pico.
+- **Bridge:** a program that turns taps in the Home app into the commands a device understands.
+
+</details>
 
 ## How it works
 
@@ -54,15 +97,20 @@ Pico's UART, and every byte the Pico's UART receives shows up on the pty.
 
 ```bash
 sudo apt update
-sudo apt install -y nodejs npm build-essential python3 python3-venv python3-pip
-sudo npm i -g remote-serial-pico
+sudo apt install -y git nodejs npm build-essential python3 python3-venv python3-pip
+git clone https://github.com/BioNanomics/remote-serial-pico-v2.git
+cd remote-serial-pico-v2
+sudo npm i -g "./$(npm pack --silent)"
 sudo remote-serial-pico install
 ```
 
+> Version 2 is not on the npm registry. `npm i -g remote-serial-pico` without
+> the `./…` file installs the original 1.x, which does not match this README.
+
 That is the whole setup: no file to edit and nothing to copy by hand. `install`
 runs these steps in order and skips anything already done, so running it again
-is safe. Re-running it after `sudo npm i -g remote-serial-pico` upgrades the
-installed app in place.
+is safe. To upgrade in place, `git pull` in the clone and run the last two
+commands again.
 
 | Step | What it does |
 | --- | --- |
@@ -292,6 +340,21 @@ tail -f /opt/remote-serial-pico/log/deployer.log
 
 Then unplug the Pico, power it from any USB supply within WiFi range, and wire it
 to your serial device: **GP4 = TX, GP5 = RX, plus a common ground**, 19200 8N1.
+The Pico's TX goes to the other side's RX, and its RX to the other side's TX.
+
+The Pico's pins are 3.3 V. An RS-232 device, such as the LMDI-100 or the MNI
+card, needs an **RS-232 to TTL converter** between it and the Pico, powered from
+the Pico's 3.3 V pin. Wiring RS-232 straight to the Pico can damage it.
+
+| Pico W | RS-232 to TTL converter |
+| --- | --- |
+| GP4 (TX) | RXD |
+| GP5 (RX) | TXD |
+| GND | GND |
+| 3.3 V | VCC |
+
+This wiring works with the real LMDI-100 (tested 2026-12-29). The
+[older diagram](#visual-overview) below shows the two data wires swapped.
 
 ### Doing it manually
 
@@ -353,6 +416,23 @@ allocated — always open the symlink, never `/dev/pts/N` directly. Programs tha
 hold the old pty open (Node-RED, for instance) need to be restarted after the
 PtyServer service restarts.
 
+## Part 3 — Use the port
+
+The port works with any program that can open a serial port. For the Apple Home
+app, install a bridge on this same Pi:
+
+| Device | Bridge | Its `Port:` setting |
+| --- | --- | --- |
+| Lights (Wattstopper LMDI-100) | [lights-bridge](https://github.com/BioNanomics/lights-bridge#install) | `/opt/remote-serial-pico/ports/Lights_pico` |
+| Blinds (MechoNet MNI card) | [blinds-bridge](https://github.com/BioNanomics/blinds-bridge#install) | `/opt/remote-serial-pico/ports/Blinds_pico` |
+
+The last part of the path is the name you gave the port above. Each bridge has
+its own installer, settings and pairing code, and its README continues from
+here. They reopen the port by themselves when this service restarts.
+
+Let only one program use a port at a time. In particular, stop an older Node-RED
+flow before you start a bridge on the same port.
+
 ## Troubleshooting
 
 Start with `remote-serial-pico doctor`: it checks each of these and prints the fix.
@@ -387,7 +467,21 @@ tail -f /opt/remote-serial-pico/log/deployer.log     # Pico flashing and provisi
 
 
 ### Background
-Designed to facilitate communication between a remote device (such as a Raspberry Pi) and a device connected via serial to the Pico. It leverages TCP/IP networking to bridge data exchange between the Pico's serial interface and a networked environment. Extend this project using either the [`node-red-bridge`](https://github.com/RajkumarGara/node-red-bridge) or [`homebridge-tcp-smarthome`](https://github.com/RajkumarGara/homebridge-tcp-smarthome).
+
+This repository continues
+[BioNanomics/remote-serial-pico](https://github.com/BioNanomics/remote-serial-pico),
+the original design by Rajkumar Gara, and keeps its full history. Version 2 added
+provisioning, authentication, over-the-air updates and encryption
+([#1](https://github.com/BioNanomics/remote-serial-pico-v2/issues/1)).
+
+- **Issue numbers:** in commit messages and docs from before the move, #19 and
+  #21 to #48 refer to the original repository. Its #19 is now #1 here, and its
+  #31 is #2. Everything from commit `c727659` onward was built for version 2.
+- **Before the bridges:** the lights and blinds were controlled with Node-RED,
+  using [node-red-bridge](https://github.com/BioNanomics/node-red-bridge), and
+  before that [homebridge-tcp-smarthome](https://github.com/RajkumarGara/homebridge-tcp-smarthome).
+  `lights-bridge` and `blinds-bridge` replace them. The device manuals are still in
+  [node-red-bridge/docs](https://github.com/BioNanomics/node-red-bridge/tree/main/docs).
 
 ### Pico on-board LED status
 * LED blinks repeatedly during the WiFi connection process. Upon successful connection it turns off.
@@ -430,7 +524,13 @@ Designed to facilitate communication between a remote device (such as a Raspberr
     * Reconnects automatically if the Pi closes the connection.
 
 ## Visual Overview
-* Checkout the serial diagram: ![block diagram](img/2.jpg)  
+* Checkout the serial diagram.
+
+  > **Warning:** between the converter and the Pico, this diagram shows the two data wires
+  > swapped (TX to TX, RX to RX). Connect GP4 (TX) to RXD and GP5 (RX) to TXD, as in
+  > [the wiring table](#part-2--load-the-software-onto-the-pico).
+
+  ![block diagram](img/2.jpg)
 * Checkout the network diagram: [SRC](https://docs.google.com/drawings/d/1oIbP6EGNI4thhi0qzVgtGZw0lyD-F9gRc0-1tAc7O_Q/edit)
     ![drawing alt text](https://docs.google.com/drawings/d/1oIbP6EGNI4thhi0qzVgtGZw0lyD-F9gRc0-1tAc7O_Q/export/png)
 
